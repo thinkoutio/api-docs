@@ -1,0 +1,189 @@
+---
+title: "Writes"
+description: "Change existing data with a read and change key, and preview with dry_run."
+---
+
+The API can change a limited set of things in a workspace: categories,
+counterparties and labels on existing transactions and forecasts, transfers,
+exclusions, matches between transactions and forecasts, categorization rules,
+budget values and the changes in a scenario. It never creates or deletes
+transactions, forecasts, bank accounts, categories, counterparties, labels or
+scenarios, and it never changes a forecast's amount, date, description or
+recurrence, or a scenario's name, period or base. Those are managed in
+ThinkOut.
+
+Writes need a key created with **Read and change** access. See
+[Access levels](/guides/authentication#access-levels).
+
+In a workspace that is switched off in ThinkOut, every write returns `403` with
+the code `workspace_switched_off` and changes nothing, with `dry_run` too.
+Reads still work.
+
+## Change data
+
+Every write takes a JSON body with the items to change:
+
+```bash
+curl -X POST https://api.thinkout.io/v1/transactions/category \
+  -H "Authorization: Bearer $THINKOUT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "transaction_ids": ["9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f"],
+    "category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"
+  }'
+```
+
+The write applies at once and returns what changed:
+
+```json
+{
+  "applied": true,
+  "changes": [
+    {
+      "transaction_id": "9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f",
+      "from_category_id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+      "to_category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"
+    }
+  ],
+  "skipped": []
+}
+```
+
+`changes` holds one entry per item changed, with the value before and after.
+`skipped` lists the items left as they are, each with an `item_kind`, an `id`,
+a `month` and a `reason`, such as `split` for a transaction split into parts or
+`unchanged` for one that already had the value. `item_kind` says what the `id`
+names: `transaction`, `forecast`, `budget`, `rule`, `transfer_suggestion`,
+`link_suggestion` or `scenario_change`. For a budget the `id` is the category's and `month` is the
+month, such as `2026-03`. For every other item `month` is `null`. One skipped
+item does not stop the others. The reasons are listed under `SkipReason` in
+the API reference.
+
+Budget writes go to the workspace's budget basis, `cash` or `pnl`, and each
+change names it in `basis`. The other basis keeps its values. A category that
+does not qualify for the basis is skipped with `not_on_basis`: cash budgets
+take categories with a cash flow activity, P&L budgets take categories with a
+P&L section. On the `pnl` basis an amount is signed in the category's section
+direction, so a cost under an expense section is positive. Clearing a budget
+clears the active basis only.
+
+A colleague can switch the basis between the moment you read the budgets and the
+moment you change them. To be safe, send `basis` next to `values`, as
+`GET /budgets/summary` gave it. When the workspace is on the other basis, the
+request returns `422` and nothing is changed. Without `basis`, the write goes to
+the active basis, whichever it is.
+
+Writes change existing items only. A category, counterparty, label or rule that
+does not exist in the workspace returns `404`, and nothing is changed. A
+category used only in the P&L, with no cash flow activity, returns `422` when
+set on transactions or in a rule.
+
+## Preview with dry_run
+
+Add `dry_run=true` to any write to get the same response without changing
+anything. `applied` is `false`, and nothing is recorded. Only `true` and `false`
+are accepted. Any other value, such as `1`, returns `400` and nothing is changed. The same goes for a misspelled name, such
+as `dryrun=true`, and for `dry_run` in the body.
+
+```bash
+curl -X POST "https://api.thinkout.io/v1/transactions/category?dry_run=true" \
+  -H "Authorization: Bearer $THINKOUT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"transaction_ids": ["9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f"], "category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"}'
+```
+
+Use it before a write you cannot easily check afterwards, such as applying a
+rule to past transactions with `overwrite`, or setting budgets over a value
+someone typed by hand. A budget value set by hand has no other copy, so the
+`before` in the response is your only copy of it.
+
+An amount set on an automatic budget replaces the average with that amount.
+`was_automatic` in the response says so. The API cannot make a budget automatic;
+that is done on the budgets screen.
+
+## Limits
+
+- At most 100 items per call: transactions, pairs, links, forecasts,
+  suggestions or budget months. More returns `422` with `invalid_parameter`.
+  Repeated ids count once.
+- Setting a budget with `repeat_until` counts every month it covers. Budget
+  months must be within ten years of the current month.
+- Applying a rule changes at most 100 transactions per call, newest first, and
+  looks back at most twelve months. `not_applied` says how many are left. Call
+  again until it is `0`.
+- Writes count against the same [rate limit](/guides/errors#rate-limits) as
+  reads.
+
+## What you can change
+
+| Endpoint | Changes |
+|---|---|
+| `POST /transactions/category` | The category of transactions |
+| `POST /transactions/counterparty` | The counterparty of transactions, or clears it |
+| `POST /transactions/labels/add`, `/labels/remove` | Labels on transactions |
+| `POST /transactions/transfers/pair`, `/mark`, `/unpair` | Transfers between the workspace's own accounts |
+| `POST /transactions/transfers/suggestions/accept` | Pairs from ThinkOut's transfer suggestions |
+| `POST /transactions/exclude`, `/include` | Whether transactions count in cash flow |
+| `POST /forecasts/category` | The category of forecasts |
+| `POST /forecasts/counterparty` | The counterparty of forecasts, or clears it |
+| `POST /forecasts/labels/add`, `/labels/remove` | Labels on forecasts |
+| `POST /forecasts/links`, `/links/remove` | Matches between transactions and forecasts, full or partial |
+| `POST /forecasts/realise`, `/reopen` | Whether a forecast is closed |
+| `POST /forecasts/suggestions/accept` | Matches from ThinkOut's match suggestions |
+| `POST /budgets/values`, `/budgets/values/clear` | Budget values, set by hand or automatic |
+| `POST /transaction-rules`, `PUT` and `DELETE /transaction-rules/{id}` | Categorization rules |
+| `POST /transaction-rules/{id}/apply` | Past transactions, by a rule's condition |
+| `POST /scenarios/{id}/changes`, `PUT` and `DELETE /scenarios/{id}/changes/{change_id}` | The changes in a scenario |
+| `PUT /scenarios/{id}/changes/{change_id}/enabled` | Whether a scenario's change is on |
+| `POST /scenarios/{id}/changes/{change_id}/move` | The order of a scenario's changes |
+
+Changing a category through the API changes the category and nothing else. It
+does not create or reinforce an automatic rule.
+
+Changing a forecast changes only that forecast, never its recurrence, so the
+forecasts the recurrence generates later keep the recurrence's category,
+counterparty and labels. A closed forecast can be changed too.
+
+Pairing a transfer and matching a forecast also delete the pending
+suggestions that involve those transactions or that forecast.
+`pending_suggestions_removed` in each change counts them. Unpairing and
+unmatching do not bring them back.
+
+A match pays the forecast what it still expects, but no more than the
+transaction has left after the forecasts it already pays, as matching in
+ThinkOut does. `allocated_amount` sets the part instead, in the transaction's
+currency. Links in one call are made in ThinkOut's payment order, whatever
+order they are sent in: forecasts by payment date, then each forecast's
+transactions by date. So one payment pays several forecasts in turn, earliest
+first. A match closes the forecast only once its payments cover it in full, to
+the cent; one they cover in part stays open and linked. A match with `partial`
+false to an open forecast that expects nothing more closes it without a link,
+and its change has `linked` false; with `partial` true it is skipped. Accepting a suggestion closes its forecast even
+when the payment is a little short.
+
+Pairing or marking a transaction with accounting entries as a transfer is
+skipped with `has_entries`. Applying a rule that marks transfers does what
+applying it in ThinkOut does instead. It deletes the entries that rules made
+and nobody changed since, and lists them in `deleted_entry_ids`. It takes the
+other entries off the transaction and lists them in `unlinked_entry_ids`.
+Those stay.
+
+A transaction matched to a forecast cannot be excluded or become a transfer,
+because the forecast would stay paid by money that no longer counts. It is
+skipped with `has_links`, also when a rule would do it. Unmatch it first.
+
+Applying a rule can also create an accounting entry for the part of a
+transaction no entry covers yet, shown in `entry`, and mark a transaction
+reviewed, shown in `marked_reviewed`. No endpoint takes these back: delete the
+entries and undo the reviews in ThinkOut.
+
+The API does not list rules or suggestions. The MCP tools
+`list_transaction_rules` and `list_suggestions` do, and every rule write
+returns the rule's full definition.
+
+## Change something back
+
+There is no undo endpoint. Every write returns each item's value before the
+change. To reverse a write, set the previous values again, or call the
+opposite endpoint, such as `/labels/remove` after `/labels/add` or `/unpair`
+after `/pair`. Keep the response of any write you may need to reverse.

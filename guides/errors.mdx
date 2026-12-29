@@ -1,0 +1,109 @@
+---
+title: "Errors"
+description: "One envelope, stable codes, and a request id for support."
+---
+
+Errors use HTTP status codes and a JSON body with a single `error` object:
+
+```json
+{
+  "error": {
+    "type": "invalid_request",
+    "code": "invalid_parameter",
+    "message": "Parameter 'from' must be a date in YYYY-MM-DD format.",
+    "param": "from",
+    "request_id": "0HNF8K3QJL2VM:00000001"
+  }
+}
+```
+
+| Field | Description |
+|---|---|
+| `type` | Broad class: `invalid_request`, `authentication`, `permission`, `not_found`, `conflict`, `rate_limit`, `server`. |
+| `code` | Stable machine-readable reason. Branch on this, not on `message`. |
+| `message` | Human-readable explanation. Wording can change. |
+| `param` | The query or path parameter at fault, when there is one. |
+| `request_id` | Quote this when contacting support. |
+
+## Codes
+
+| Status | `type` | `code` |
+|---|---|---|
+| `400` | `invalid_request` | `invalid_parameter`, `invalid_cursor`, `limit_out_of_range`, `invalid_expand`, `as_of_in_future` |
+| `401` | `authentication` | `unauthorized` |
+| `403` | `authentication` | `forbidden` |
+| `403` | `permission` | `key_read_only`, `workspace_switched_off` |
+| `404` | `not_found` | `resource_not_found` |
+| `409` | `conflict` | `save_collided`, `save_outcome_unknown` |
+| `422` | `invalid_request` | `too_many_groups`, `period_too_long`, `invalid_parameter` |
+| `429` | `rate_limit` | `rate_limited` |
+| `500` | `server` | `internal_error` |
+| `503` | `server` | `temporarily_unavailable` |
+
+`save_collided` means that another request changed or deleted the same data
+first. Nothing was saved: read it again and retry. `save_outcome_unknown` means
+that the save may or may not be in, so read before you retry.
+
+`temporarily_unavailable` means that ThinkOut could not check just now whether
+the company's plan includes the API. The key is fine and nothing was read or
+saved. Wait the seconds in `Retry-After` and send the same request again.
+
+`400` with `invalid_parameter` means that a parameter has a wrong value, or that
+a parameter or the JSON body cannot be read, or that a parameter is given more
+than once. Write several ids in one parameter, separated by commas. The request
+is refused as a whole: the API never falls back on a default for a value it
+cannot read. `param` names the parameter. When the body is at fault it is `null`, and the `message` names
+the field when it can.
+
+A write is also refused with `400` and `invalid_parameter` when it has a query
+parameter or a body field that the endpoint does not have, such as `dryrun=true`.
+Nothing is changed, and the `message` lists the names it takes. The body of a scenario
+change may keep the fields that only the API sets, such as `id` and `effect`, so
+you can read a change, edit it and send it back. A `GET` ignores a query
+parameter it does not have, so check the spelling of your filters.
+
+`422` with `invalid_parameter` comes from a write that cannot be carried out
+as given, such as more than 100 items in one call. The `message` says which value is at fault.
+
+## Reports that ask for too much
+
+A report may compute at most 1000 rows. `period_too_long` is raised from the
+window and interval alone; `too_many_groups` after grouping. The message names
+what the request would produce and the ceiling:
+
+```json
+{
+  "error": {
+    "type": "invalid_request",
+    "code": "too_many_groups",
+    "message": "Grouping by counterparty over this period produces 1240 groups. The maximum is 1000. Narrow the period or the filters.",
+    "param": "group_by",
+    "request_id": "0HNF8K3QJL2VM:00000001"
+  }
+}
+```
+
+Reports are never partial. A request either returns a complete answer or
+fails.
+
+## Rate limits
+
+Each key may make 120 requests a minute. Requests without a valid key share
+60 a minute per IP address. Every request counts as one, whatever its page
+size, so paging with `limit=500` is the cheapest way to pull large ranges.
+
+Every response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. A `429` also carries `Retry-After`. There, both `Reset`
+and `Retry-After` count the seconds until the minute resets.
+
+## Unknown ids
+
+Fetching an id that does not exist in the key's workspace returns `404`,
+including ids that exist in another workspace. The API never confirms the
+existence of data you cannot read.
+
+A write treats the two kinds of id differently. An unknown category,
+counterparty, label, rule or change set returns `404`, because the request
+cannot be carried out at all. An unknown transaction, forecast or suggestion
+among the items to change is listed in `skipped` with the reason `not_found`,
+and the other items are still changed.

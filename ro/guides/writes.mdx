@@ -1,0 +1,196 @@
+---
+title: "Scrieri"
+description: "Modifică date existente cu o cheie de citire și modificare, și simulează cu dry_run."
+---
+
+API-ul poate modifica un set limitat de lucruri într-un spațiu de lucru:
+categoriile, partenerii și etichetele tranzacțiilor și previziunilor
+existente, transferurile, excluderile, asocierile dintre tranzacții și
+previziuni, regulile de categorisire, valorile din bugete și modificările
+dintr-un scenariu. Nu creează și nu șterge niciodată tranzacții, previziuni,
+conturi bancare, categorii, parteneri, etichete sau scenarii și nu modifică
+niciodată suma, data, descrierea sau recurența unei previziuni, nici numele,
+perioada sau baza unui scenariu. Acestea se gestionează în ThinkOut.
+
+Scrierile au nevoie de o cheie creată cu acces **Citire și modificare**. Vezi
+[Niveluri de acces](/ro/guides/authentication#niveluri-de-acces).
+
+Într-un spațiu de lucru dezactivat în ThinkOut, orice scriere întoarce `403` cu
+codul `workspace_switched_off` și nu schimbă nimic, inclusiv cu `dry_run`.
+Citirile funcționează în continuare.
+
+## Modifică date
+
+Fiecare scriere primește un corp JSON cu elementele de modificat:
+
+```bash
+curl -X POST https://api.thinkout.io/v1/transactions/category \
+  -H "Authorization: Bearer $THINKOUT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "transaction_ids": ["9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f"],
+    "category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"
+  }'
+```
+
+Scrierea se aplică imediat și întoarce ce s-a schimbat:
+
+```json
+{
+  "applied": true,
+  "changes": [
+    {
+      "transaction_id": "9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f",
+      "from_category_id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+      "to_category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"
+    }
+  ],
+  "skipped": []
+}
+```
+
+`changes` are câte o intrare pentru fiecare element modificat, cu valoarea de
+dinainte și cea de după. `skipped` listează elementele lăsate neschimbate,
+fiecare cu un `item_kind`, un `id`, un `month` și un `reason`, de exemplu
+`split` pentru o tranzacție împărțită în mai multe părți sau `unchanged`
+pentru una care avea deja valoarea. `item_kind` spune ce numește `id`:
+`transaction`, `forecast`, `budget`, `rule`, `transfer_suggestion`,
+`link_suggestion` sau `scenario_change`. Pentru un buget, `id` este al categoriei, iar `month` este
+luna, de exemplu `2026-03`. Pentru orice alt element `month` este `null`. Un
+element omis nu le oprește pe celelalte. Motivele sunt listate la
+`SkipReason` în referința API.
+
+Scrierile în bugete merg pe baza de buget a spațiului de lucru, `cash` sau
+`pnl`, iar fiecare modificare o numește în `basis`. Cealaltă bază își păstrează
+valorile. O categorie care nu se potrivește bazei este omisă cu `not_on_basis`:
+bugetele pe baza cash flow primesc categorii cu activitate de cash flow, iar
+cele pe baza P&L primesc categorii cu secțiune P&L. Pe baza `pnl` suma are
+semnul direcției secțiunii categoriei, deci un cost dintr-o secțiune de
+cheltuieli este pozitiv. Ștergerea unui buget golește doar baza activă.
+
+Un coleg poate schimba baza între momentul în care citești bugetele și cel în
+care le modifici. Ca să fii sigur, trimite `basis` lângă `values`, cum l-a dat
+`GET /budgets/summary`. Când spațiul de lucru este pe cealaltă bază, cererea
+întoarce `422` și nimic nu se schimbă. Fără `basis`, scrierea merge pe baza
+activă, oricare ar fi ea.
+
+Scrierile modifică doar elemente existente. O categorie, un partener, o
+etichetă sau o regulă care nu există în spațiul de lucru întoarce `404`, iar
+nimic nu se schimbă. O categorie folosită doar în P&L, fără activitate de cash
+flow, întoarce `422` când este setată pe tranzacții sau într-o regulă.
+
+## Simulează cu dry_run
+
+Adaugă `dry_run=true` la orice scriere ca să primești același răspuns fără să
+se schimbe nimic. `applied` este `false` și nimic nu se înregistrează. Sunt
+acceptate doar `true` și `false`. Orice altă valoare, de exemplu `1`, întoarce
+`400` și nimic nu se schimbă. La fel și un nume scris greșit, de exemplu
+`dryrun=true`, sau `dry_run` pus în corpul cererii.
+
+```bash
+curl -X POST "https://api.thinkout.io/v1/transactions/category?dry_run=true" \
+  -H "Authorization: Bearer $THINKOUT_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"transaction_ids": ["9b2f6c1e-4d3a-4e8b-9f10-2a3b4c5d6e7f"], "category_id": "2a3b4c5d-6e7f-4809-8a1b-2c3d4e5f6a7b"}'
+```
+
+Folosește-l înaintea unei scrieri pe care nu o poți verifica ușor după aceea,
+de exemplu aplicarea unei reguli pe tranzacții trecute cu `overwrite`, sau
+setarea unor bugete peste o valoare introdusă manual. O valoare de buget
+introdusă manual nu are altă copie, așa că `before` din răspuns este singura
+ta copie a ei.
+
+O sumă setată peste un buget automat înlocuiește media cu acea sumă.
+`was_automatic` din răspuns îți spune asta. API-ul nu poate face un buget
+automat; asta se face în ecranul de bugete.
+
+## Limite
+
+- Cel mult 100 de elemente per apel: tranzacții, perechi, asocieri,
+  previziuni, sugestii sau luni de buget. Peste această limită primești `422`
+  cu `invalid_parameter`. Id-urile repetate contează o singură dată.
+- Setarea unui buget cu `repeat_until` numără fiecare lună pe care o acoperă.
+  Lunile de buget trebuie să fie în limita a zece ani față de luna curentă.
+- Aplicarea unei reguli modifică cel mult 100 de tranzacții per apel, de la
+  cea mai nouă, și se uită înapoi cel mult douăsprezece luni. `not_applied`
+  spune câte au rămas. Apelează din nou până ajunge la `0`.
+- Scrierile intră în aceeași [limită de rată](/ro/guides/errors#limite-de-rată)
+  ca citirile.
+
+## Ce poți modifica
+
+| Endpoint | Ce schimbă |
+|---|---|
+| `POST /transactions/category` | Categoria tranzacțiilor |
+| `POST /transactions/counterparty` | Partenerul tranzacțiilor, sau îl șterge |
+| `POST /transactions/labels/add`, `/labels/remove` | Etichetele tranzacțiilor |
+| `POST /transactions/transfers/pair`, `/mark`, `/unpair` | Transferurile între conturile proprii ale spațiului de lucru |
+| `POST /transactions/transfers/suggestions/accept` | Perechi din sugestiile de transfer ale ThinkOut |
+| `POST /transactions/exclude`, `/include` | Dacă tranzacțiile intră în cash flow |
+| `POST /forecasts/category` | Categoria previziunilor |
+| `POST /forecasts/counterparty` | Partenerul previziunilor, sau îl șterge |
+| `POST /forecasts/labels/add`, `/labels/remove` | Etichetele previziunilor |
+| `POST /forecasts/links`, `/links/remove` | Asocierile dintre tranzacții și previziuni, integrale sau parțiale |
+| `POST /forecasts/realise`, `/reopen` | Dacă o previziune este închisă |
+| `POST /forecasts/suggestions/accept` | Asocieri din sugestiile ThinkOut |
+| `POST /budgets/values`, `/budgets/values/clear` | Valorile de buget, introduse manual sau automate |
+| `POST /transaction-rules`, `PUT` și `DELETE /transaction-rules/{id}` | Regulile de categorisire |
+| `POST /transaction-rules/{id}/apply` | Tranzacțiile trecute, după condiția unei reguli |
+| `POST /scenarios/{id}/changes`, `PUT` și `DELETE /scenarios/{id}/changes/{change_id}` | Modificările dintr-un scenariu |
+| `PUT /scenarios/{id}/changes/{change_id}/enabled` | Dacă o modificare dintr-un scenariu este activă |
+| `POST /scenarios/{id}/changes/{change_id}/move` | Ordinea modificărilor dintr-un scenariu |
+
+Când schimbi o categorie prin API, se schimbă doar categoria. Nu se creează și
+nu se întărește o regulă automată.
+
+Când modifici o previziune, se schimbă doar acea previziune, niciodată
+recurența ei, așa că previziunile pe care recurența le generează mai târziu
+păstrează categoria, partenerul și etichetele recurenței. Și o previziune
+închisă poate fi modificată.
+
+Împerecherea unui transfer și asocierea cu o previziune șterg și sugestiile în
+așteptare care implică acele tranzacții sau acea previziune.
+`pending_suggestions_removed` din fiecare modificare le numără. Desfacerea și
+dezasocierea nu le readuc.
+
+O asociere plătește previziunii cât mai așteaptă aceasta, dar nu mai mult
+decât îi rămâne tranzacției după previziunile pe care le plătește deja, ca la
+asocierea din ThinkOut. `allocated_amount` stabilește în schimb partea plătită,
+în moneda tranzacției. Asocierile dintr-un apel se fac în ordinea plăților din
+ThinkOut, oricare ar fi ordinea în care sunt trimise: previziunile după data
+plății, apoi tranzacțiile fiecărei previziuni după dată. Așa, o plată achită pe
+rând mai multe previziuni, întâi pe cea mai veche. O asociere închide
+previziunea odată ce plățile ei o acoperă integral, la cent; una acoperită doar
+în parte rămâne deschisă și asociată. O asociere cu `partial` false cu o
+previziune deschisă care nu mai așteaptă nimic o închide fără asociere, iar
+modificarea ei are `linked` false; cu `partial` true este omisă. Acceptarea unei
+sugestii închide previziunea chiar și când plata este puțin mai mică.
+
+Împerecherea sau marcarea ca transfer a unei tranzacții cu înregistrări
+contabile este omisă cu `has_entries`. Aplicarea unei reguli care marchează
+transferuri face în schimb ce face aplicarea ei în ThinkOut. Șterge
+înregistrările create de reguli, pe care nu le-a modificat nimeni de atunci, și
+le listează în `deleted_entry_ids`. Pe celelalte le desparte de tranzacție și le
+listează în `unlinked_entry_ids`. Acestea rămân.
+
+O tranzacție asociată cu o previziune nu poate fi exclusă și nu poate deveni
+transfer, pentru că previziunea ar rămâne plătită cu bani care nu mai contează.
+Este omisă cu `has_links`, și când ar face-o o regulă. Dezasociaz-o mai întâi.
+
+Aplicarea unei reguli poate și să creeze o înregistrare contabilă pentru partea
+dintr-o tranzacție pe care nu o acoperă încă nicio înregistrare, arătată în
+`entry`, și să marcheze o tranzacție ca verificată, arătat în
+`marked_reviewed`. Niciun endpoint nu le ia înapoi: ștergi înregistrările și
+anulezi verificările în ThinkOut.
+
+API-ul nu listează reguli sau sugestii. Instrumentele MCP
+`list_transaction_rules` și `list_suggestions` le listează, iar fiecare
+scriere pe o regulă întoarce definiția ei completă.
+
+## Cum revii asupra unei scrieri
+
+Nu există un endpoint de anulare. Fiecare scriere întoarce valoarea de dinainte
+a fiecărui element. Ca să inversezi o scriere, setează din nou valorile de
+dinainte sau apelează endpointul opus, de exemplu `/labels/remove` după
+`/labels/add` sau `/unpair` după `/pair`. Păstrează răspunsul oricărei scrieri
+pe care s-ar putea să vrei s-o inversezi.
